@@ -1,0 +1,7 @@
+﻿Traceback (most recent call last):
+  File "src/report.py", line 25, in generate_report
+    with open("/var/log/app.log", "w") as file:
+
+PermissionError: [Errno 13] Permission denied: '/var/log/app.log'
+
+Process completed with exit code 1
