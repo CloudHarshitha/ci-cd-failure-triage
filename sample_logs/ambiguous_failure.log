@@ -1,0 +1,12 @@
+﻿Running CI checks...
+
+File "src/app.py", line 12
+    def
+       ^
+SyntaxError: invalid syntax
+
+FAIL src/cart.test.js
+Expected: 20
+Received: 15
+
+Process completed with exit code 1

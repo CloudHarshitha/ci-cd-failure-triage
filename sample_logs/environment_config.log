@@ -1,0 +1,5 @@
+﻿Starting application...
+
+ERROR: Environment variable DATABASE_URL is not set.
+
+Process completed with exit code 1

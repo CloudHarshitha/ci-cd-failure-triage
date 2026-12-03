@@ -472,8 +472,218 @@ def _classify_network(text):
     return None
 
 
-def _summary(log_path, category, root_error, details, exit_code, confidence):
+def _suggestion_for(category, details, confidence):
+    """Return a low-risk suggested fix and next check for a classified log.
+
+    Medium-confidence matches receive cautious verification steps. Unknown or
+    ambiguous logs never receive a guessed category-specific fix.
+    """
+    details = details or {}
+
+    if category == "unknown":
+        candidates = details.get("candidates", [])
+        if candidates:
+            candidate_names = ", ".join(
+                candidate.get("category", "unknown") for candidate in candidates
+            )
+            return {
+                "suggested_fix": (
+                    "No fix suggested: the log matches multiple failure categories "
+                    f"({candidate_names}). Do not change code based on a guess."
+                ),
+                "next_check": (
+                    "Inspect the log lines immediately before the first failure, "
+                    "identify which pipeline step failed first, and rerun that step "
+                    "with its full output."
+                ),
+            }
+        return {
+            "suggested_fix": (
+                "No fix suggested: the log does not contain a recognized root-cause "
+                "signature. Do not guess or make changes yet."
+            ),
+            "next_check": (
+                "Collect the complete log for the failed CI step and inspect the "
+                "first specific error above the final failure/exit message."
+            ),
+        }
+
+    # A medium-confidence category is only a lead. Verify its underlying evidence
+    # before changing dependencies, source code, configuration, or permissions.
+    if confidence == "medium":
+        cautious_checks = {
+            "dependency_mismatch": (
+                "Verify the first package-manager error, package name, requested version, "
+                "and runtime version before changing the dependency manifest or lockfile."
+            ),
+            "test_assertion": (
+                "Rerun the specific failing test and inspect its assertion and test input; "
+                "confirm whether the implementation or the expected value is incorrect."
+            ),
+            "lint_config": (
+                "Run the configured linter or workflow validator and capture the exact "
+                "file, line, and rule before editing configuration."
+            ),
+            "build_error": (
+                "Find the first compiler diagnostic (file, line, and message) preceding "
+                "the generic build-failed summary before changing source code."
+            ),
+            "environment_config": (
+                "Check the job's working directory and configuration-loading step to "
+                "identify which file or setting is actually missing."
+            ),
+            "permission_error": (
+                "Identify the CI runner user and the exact file operation that was denied "
+                "before changing access permissions."
+            ),
+            "network_timeout": (
+                "Check the runner's DNS, network route, proxy, and package-registry "
+                "availability before retrying the failed request."
+            ),
+        }
+        return {
+            "suggested_fix": (
+                "Treat this as a preliminary diagnosis; verify the underlying error "
+                "before making a change."
+            ),
+            "next_check": cautious_checks.get(
+                category,
+                "Inspect the first specific error in the full log before making changes.",
+            ),
+        }
+
+    if category == "dependency_mismatch":
+        kind = details.get("kind")
+        if kind == "peer_conflict":
+            return {
+                "suggested_fix": (
+                    "Use mutually compatible package versions; do not force-install "
+                    "or change versions until the peer requirement is checked."
+                ),
+                "next_check": (
+                    "Compare the installed and required versions in the package-manager "
+                    "output with package.json and the lockfile."
+                ),
+            }
+        if kind == "missing_module":
+            module = details.get("module")
+            return {
+                "suggested_fix": (
+                    f"Ensure the required module ({module}) is declared in the project's "
+                    "dependency file and installed in the CI environment."
+                ),
+                "next_check": (
+                    "Check the dependency manifest and CI install step; verify the "
+                    "module name and that installation runs in the active environment."
+                ),
+            }
+        if kind == "install_failure":
+            package = details.get("package")
+            package_text = f" for {package}" if package else ""
+            return {
+                "suggested_fix": (
+                    "Verify the package name and a version compatible with the project's "
+                    "runtime before changing the pinned dependency."
+                ),
+                "next_check": (
+                    f"Check the package registry and runtime compatibility{package_text}; "
+                    "review the first package-manager error for the exact reason."
+                ),
+            }
+        return {
+            "suggested_fix": "Check dependency versions and the committed lockfile for compatibility.",
+            "next_check": "Review the first package-manager conflict and confirm the project's runtime and package-manager versions.",
+        }
+
+    if category == "test_assertion":
+        test_file = details.get("file")
+        location = f" in {test_file}" if test_file else ""
+        return {
+            "suggested_fix": (
+                "Compare the actual result with the intended behavior; correct the "
+                "implementation or test expectation only after confirming which is wrong."
+            ),
+            "next_check": (
+                f"Rerun the failing test{location}, inspect its input and assertion, "
+                "and trace how the actual value is produced."
+            ),
+        }
+
+    if category == "lint_config":
+        if details.get("kind") == "workflow":
+            file_name = details.get("file")
+            location = f" ({file_name})" if file_name else ""
+            return {
+                "suggested_fix": "Correct the reported workflow YAML key or structure without changing unrelated workflow steps.",
+                "next_check": f"Validate the workflow YAML and review the reported invalid field{location} before pushing another commit.",
+            }
+        file_name = details.get("file")
+        rules = details.get("rules", [])
+        target = file_name or "the reported source file"
+        rule_text = ", ".join(rules) if rules else "the reported lint rule"
+        return {
+            "suggested_fix": f"Fix only the reported {rule_text} finding(s) in {target}; avoid unrelated formatting or code changes.",
+            "next_check": "Rerun the same linter on the affected file and confirm that the reported errors are cleared.",
+        }
+
+    if category == "build_error":
+        if details.get("kind") == "syntax":
+            file_name = details.get("file")
+            line = details.get("line")
+            location = f" at {file_name}:{line}" if file_name and line else (f" in {file_name}" if file_name else "")
+            return {
+                "suggested_fix": f"Inspect the Python syntax around the reported location{location} and correct the specific parse error.",
+                "next_check": "Run a Python syntax/compile check on the affected file, then rerun the same CI build step.",
+            }
+        file_name = details.get("file")
+        line = details.get("line")
+        location = f" at {file_name}:{line}" if file_name and line else (f" in {file_name}" if file_name else "")
+        return {
+            "suggested_fix": f"Address the specific compiler diagnostic{location}; avoid changing unrelated source files.",
+            "next_check": "Review the first compiler error and its surrounding source lines, make the smallest correction, and rerun the build.",
+        }
+
+    if category == "environment_config":
+        if details.get("name"):
+            name = details["name"]
+            return {
+                "suggested_fix": f"Configure the required {name} variable in the CI environment or approved secret store; do not print its value in logs.",
+                "next_check": f"Verify that {name} is defined for the correct CI job/environment and is available to the process that needs it.",
+            }
+        if details.get("command"):
+            command = details["command"]
+            return {
+                "suggested_fix": f"Make sure the required command ({command}) is installed in the CI runner and available on PATH.",
+                "next_check": f"Check the runner image, tool-install step, and PATH for {command} before the build command runs.",
+            }
+        return {
+            "suggested_fix": "Verify the required configuration file is present or generated before the application starts.",
+            "next_check": "Check the CI working directory, file path, and configuration-generation step.",
+        }
+
+    if category == "permission_error":
+        path = details.get("path")
+        target = f" {path}" if path else " the affected resource"
+        return {
+            "suggested_fix": f"Grant only the minimum read/write permission required by the CI runner for{target}; do not use broad permissions such as chmod 777.",
+            "next_check": "Identify the runner user and the denied operation, then inspect the resource's owner and current permissions.",
+        }
+
+    if category == "network_timeout":
+        host = details.get("host")
+        target = f" for {host}" if host else " to the affected service or registry"
+        return {
+            "suggested_fix": "Restore the required network access or correct the DNS/proxy/registry configuration; use only a bounded retry after connectivity is verified.",
+            "next_check": f"Check DNS resolution, runner connectivity, proxy/firewall settings, and registry availability{target}.",
+        }
+
     return {
+        "suggested_fix": "No category-specific fix is available; verify the failure evidence before changing the project.",
+        "next_check": "Inspect the complete failed-step log and identify the first specific error.",
+    }
+
+def _summary(log_path, category, root_error, details, exit_code, confidence):
+    summary = {
         "file": str(log_path),
         "category": category,
         "root_error": root_error,
@@ -481,6 +691,8 @@ def _summary(log_path, category, root_error, details, exit_code, confidence):
         "exit_code": exit_code,
         "confidence": confidence,
     }
+    summary.update(_suggestion_for(category, details, confidence))
+    return summary
 
 
 def classify_log(path):
