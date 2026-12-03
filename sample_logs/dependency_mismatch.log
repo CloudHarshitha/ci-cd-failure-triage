@@ -1,0 +1,6 @@
+npm ERR! code ERESOLVE
+npm ERR! ERESOLVE unable to resolve dependency tree
+Found: react@19.0.0
+Could not resolve dependency:
+peer react@"^18.0.0"
+Process completed with exit code 1

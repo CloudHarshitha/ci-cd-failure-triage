@@ -1,0 +1,5 @@
+FAIL src/cart.test.js
+Expected: "20.00"
+Received: "15.00"
+Test Suites: 1 failed, 4 passed
+Tests: 1 failed, 22 passed, 23 total
